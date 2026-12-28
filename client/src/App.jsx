@@ -11,7 +11,7 @@ import CollaborationCaret from '@tiptap/extension-collaboration-caret';
 
 import './App.css';
 
-const API_URL = 'http://localhost:5000';
+const API_URL = 'https://collabspace-p3pn.onrender.com';
 
 async function apiRequest(path, token, options = {}) {
   return fetch(`${API_URL}${path}`, {
