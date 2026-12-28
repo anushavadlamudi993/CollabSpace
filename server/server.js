@@ -8,10 +8,67 @@ const jwt = require('jsonwebtoken');
 require('dotenv').config();
 
 const app = express();
-const PORT = 5000;
+const PORT = process.env.PORT || 5000;
 
 app.use(cors());
 app.use(express.json());
+
+// ---------------- DATABASE TABLE SETUP ----------------
+
+async function initializeDatabase() {
+  try {
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS users (
+        id SERIAL PRIMARY KEY,
+        username VARCHAR(255) NOT NULL,
+        email VARCHAR(255) UNIQUE NOT NULL,
+        password_hash TEXT NOT NULL,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+      );
+
+      CREATE TABLE IF NOT EXISTS documents (
+        id SERIAL PRIMARY KEY,
+        title VARCHAR(255) NOT NULL DEFAULT 'Untitled Document',
+        content TEXT DEFAULT '',
+        owner_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+      );
+
+      CREATE TABLE IF NOT EXISTS document_versions (
+        id SERIAL PRIMARY KEY,
+        document_id INTEGER REFERENCES documents(id) ON DELETE CASCADE,
+        title VARCHAR(255),
+        content TEXT,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+      );
+
+      CREATE TABLE IF NOT EXISTS document_shares (
+        id SERIAL PRIMARY KEY,
+        document_id INTEGER REFERENCES documents(id) ON DELETE CASCADE,
+        user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+        permission VARCHAR(20) NOT NULL
+          CHECK (permission IN ('viewer', 'editor')),
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE(document_id, user_id)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_documents_owner
+      ON documents(owner_id);
+
+      CREATE INDEX IF NOT EXISTS idx_versions_document
+      ON document_versions(document_id);
+
+      CREATE INDEX IF NOT EXISTS idx_shares_user
+      ON document_shares(user_id);
+    `);
+
+    console.log('Database tables initialized successfully!');
+  } catch (error) {
+    console.error('Database initialization failed:', error);
+    throw error;
+  }
+}
 
 // ---------------- AUTHENTICATION ----------------
 
@@ -41,8 +98,7 @@ function authenticateToken(req, res, next) {
 
 async function getDocumentAccess(documentId, userId) {
   const result = await pool.query(
-    `SELECT
-       d.*,
+    `SELECT d.*,
        CASE
          WHEN d.owner_id = $2 THEN 'owner'
          ELSE ds.permission
@@ -147,13 +203,12 @@ app.post('/documents', authenticateToken, async (req, res) => {
   }
 });
 
-// ---------------- LIST OWNED AND SHARED DOCUMENTS ----------------
+// ---------------- LIST DOCUMENTS ----------------
 
 app.get('/documents', authenticateToken, async (req, res) => {
   try {
     const result = await pool.query(
-      `SELECT
-         d.*,
+      `SELECT d.*,
          CASE
            WHEN d.owner_id = $1 THEN 'owner'
            ELSE ds.permission
@@ -203,11 +258,7 @@ app.put(
         `INSERT INTO document_versions
          (document_id, title, content)
          VALUES ($1, $2, $3)`,
-        [
-          document.id,
-          document.title,
-          document.content
-        ]
+        [document.id, document.title, document.content]
       );
 
       const result = await pool.query(
@@ -305,11 +356,7 @@ app.post(
          ON CONFLICT (document_id, user_id)
          DO UPDATE SET permission = EXCLUDED.permission
          RETURNING *`,
-        [
-          req.params.id,
-          invitedUser.id,
-          permission
-        ]
+        [req.params.id, invitedUser.id, permission]
       );
 
       res.status(200).json({
@@ -336,13 +383,8 @@ app.get(
   async (req, res) => {
     try {
       const result = await pool.query(
-        `SELECT
-           ds.id,
-           ds.permission,
-           ds.created_at,
-           u.id AS user_id,
-           u.username,
-           u.email
+        `SELECT ds.id, ds.permission, ds.created_at,
+                u.id AS user_id, u.username, u.email
          FROM document_shares ds
          JOIN users u ON u.id = ds.user_id
          WHERE ds.document_id = $1
@@ -371,8 +413,7 @@ app.delete(
     try {
       const result = await pool.query(
         `DELETE FROM document_shares
-         WHERE document_id = $1
-           AND user_id = $2
+         WHERE document_id = $1 AND user_id = $2
          RETURNING *`,
         [req.params.id, req.params.userId]
       );
@@ -449,11 +490,7 @@ app.post(
         `INSERT INTO document_versions
          (document_id, title, content)
          VALUES ($1, $2, $3)`,
-        [
-          document.id,
-          document.title,
-          document.content
-        ]
+        [document.id, document.title, document.content]
       );
 
       const restored = await pool.query(
@@ -517,11 +554,7 @@ app.post('/register', async (req, res) => {
       `INSERT INTO users (username, email, password_hash)
        VALUES ($1, $2, $3)
        RETURNING id, username, email, created_at`,
-      [
-        username.trim(),
-        normalizedEmail,
-        passwordHash
-      ]
+      [username.trim(), normalizedEmail, passwordHash]
     );
 
     const user = result.rows[0];
@@ -608,6 +641,17 @@ app.post('/login', async (req, res) => {
 
 // ---------------- START SERVER ----------------
 
-app.listen(PORT, () => {
-  console.log(`Server running on http://localhost:${PORT}`);
-});
+async function startServer() {
+  try {
+    await initializeDatabase();
+
+    app.listen(PORT, '0.0.0.0', () => {
+      console.log(`CollabSpace server running on port ${PORT}`);
+    });
+  } catch (error) {
+    console.error('Server startup failed:', error.message);
+    process.exit(1);
+  }
+}
+
+startServer();
